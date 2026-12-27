@@ -1,0 +1,9 @@
+.git
+images
+videos
+presentations
+docs
+dataset/benchmark/2020_IRC
+dataset/benchmark/2021_IJRC
+**/*tfevents*
+**/__pycache__

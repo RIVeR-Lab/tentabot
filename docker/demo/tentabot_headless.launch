@@ -1,0 +1,83 @@
+<!-- Headless version of launch/tentabot_framework.launch for the TurtleBot3 tests of the IROS 2022 paper:
+     same nodes and configuration files, without gzclient and RViz. All five test maps M1-M5 are areas of
+     worlds/validation.world; the parameter world_name selects the start and goal in openai_ros. -->
+<launch>
+  <arg name="method" />                         <!-- folder suffix in training_data, "heuristic" or "TEB" -->
+  <arg name="env_world" />                      <!-- validation_overtaking, ..., museum_static_and_dynamic -->
+  <arg name="episodes" />
+  <arg name="out_dir" />                        <!-- absolute, ends with / -->
+  <arg name="out_rel" />                        <!-- out_dir relative to the tentabot package -->
+  <arg name="model_path" default="" />          <!-- trained model folder relative to the package -->
+  <arg name="step_sleep" default="0.15" />
+  <arg name="gazebo_rate" default="1000" />     <!-- physics steps per second; 1000 is real time -->
+  <arg name="collision_range" default="0.25" /> <!-- laser range that ends an episode of heuristic or TEB -->
+  <arg name="x" />
+  <arg name="y" />
+  <arg name="yaw" />
+  <arg name="goal_x" />
+  <arg name="goal_y" />
+
+  <arg name="drl" value="$(eval method not in ('heuristic', 'TEB'))" />
+  <arg name="uses_occupancy" value="$(eval method == 'heuristic' or method.startswith('Tentabot'))" />
+
+  <rosparam file="$(find tentabot)/config/task_nav/config_task_nav_turtlebot3.yaml" />
+  <include file="$(find tentabot)/launch/utilities/mobile_garden.launch">
+    <arg name="world_name" value="validation" />
+    <arg name="gui" value="false" />
+    <arg name="headless" value="true" />
+    <arg name="robot0_init_pos_x" value="$(arg x)" />
+    <arg name="robot0_init_pos_y" value="$(arg y)" />
+    <arg name="robot0_init_yaw" value="$(arg yaw)" />
+  </include>
+
+  <rosparam file="$(find tentabot)/config/tentabot_server/config_tentabot_server_turtlebot3.yaml" />
+  <param name="world_name" value="$(arg env_world)" />
+  <param name="goal1_x" value="$(arg goal_x)" />
+  <param name="goal1_y" value="$(arg goal_y)" />
+  <param name="visu_flag" value="false" />
+  <param name="drl_service_flag" value="$(arg drl)" />
+  <param name="mode" value="testing" />
+  <param name="gazebo_rate" value="$(arg gazebo_rate)" />
+  <param name="heuristic_data_path" value="" />
+  <param name="drl_data_path" value="$(arg out_rel)" />
+  <param name="initial_training_path" value="$(arg model_path)" />
+  <param name="max_testing_episodes" value="$(arg episodes)" />
+
+  <include file="$(find tentabot)/launch/utilities/map_utility_server.launch" if="$(arg uses_occupancy)">
+    <arg name="config_map_utility" value="config_map_utility_turtlebot3" />
+  </include>
+
+  <group if="$(arg drl)">
+    <node name="tentabot_server" pkg="tentabot" type="tentabot_server" output="log" if="$(arg uses_occupancy)" />
+    <node name="tentabot_drl_testing" pkg="tentabot" type="run_policy.py" output="screen" required="true">
+      <param name="step_sleep" value="$(arg step_sleep)" />
+    </node>
+  </group>
+
+  <!-- The planner parameters are those of launch/others/teb/move_base_teb_turtlebot3.launch -->
+  <node pkg="move_base" type="move_base" name="move_base" output="log" if="$(eval arg('method') == 'TEB')">
+    <param name="base_global_planner" value="navfn/NavfnROS" />
+    <param name="base_local_planner" value="teb_local_planner/TebLocalPlannerROS" />
+    <rosparam file="$(find tentabot)/config/move_base/turtlebot3/turtlebot3_planner.yaml" />
+    <rosparam file="$(find tentabot)/config/move_base/turtlebot3/turtlebot3_costmap_common.yaml" ns="global_costmap" />
+    <rosparam file="$(find tentabot)/config/move_base/turtlebot3/turtlebot3_costmap_common.yaml" ns="local_costmap" />
+    <rosparam file="$(find tentabot)/config/move_base/turtlebot3/turtlebot3_costmap_local.yaml" ns="local_costmap" />
+    <rosparam file="$(find tentabot)/config/move_base/turtlebot3/turtlebot3_costmap_global_laser.yaml" ns="global_costmap" />
+    <param name="local_costmap/width" value="10.0" />
+    <param name="local_costmap/height" value="10.0" />
+    <param name="global_costmap/width" value="100.0" />
+    <param name="global_costmap/height" value="100.0" />
+    <remap from="cmd_vel" to="/turtlebot3_0/cmd_vel" />
+  </node>
+
+  <node name="planner_episodes" pkg="tentabot" type="planner_episodes.py" output="screen" required="true"
+        unless="$(arg drl)">
+    <param name="method" value="$(arg method)" />
+    <param name="episodes" value="$(arg episodes)" />
+    <param name="collision_range" value="$(arg collision_range)" />
+    <param name="out_dir" value="$(arg out_dir)" />
+    <param name="start_x" value="$(arg x)" />
+    <param name="start_y" value="$(arg y)" />
+    <param name="start_yaw" value="$(arg yaw)" />
+  </node>
+</launch>

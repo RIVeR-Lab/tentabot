@@ -1,0 +1,77 @@
+# Tentabot (IROS 2022): headless Gazebo test of the released PPO policies and of the heuristic planner.
+#
+# Build (from the repository root):
+#   DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile.demo -t tentabot:demo .
+# Run (CPU only; about one episode of map M1 per minute):
+#   docker run --rm --cpus=2 --memory=24g tentabot:demo
+# Choose methods, maps and number of episodes, and keep the results:
+#   docker run --rm -e METHODS="Tentabot_1DCNN_FC laser_FC heuristic" -e MAPS="M1 M2 M3" \
+#       -e EPISODES=10 -e OUT_DIR=/out -v "$PWD/out:/out" tentabot:demo
+#
+# CMakeLists.txt compiles with -march=native: run the image on a computer with the same type of CPU as the
+# one that built it (or build it again there).
+#
+# docker/Dockerfile (upstream) is kept unchanged. It copies tentabot-main.zip and openai_ros-main.zip,
+# which are not in the repository, so it does not build from a clone.
+
+FROM ros:noetic-perception-focal
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# snapshots.ros.org answers 403: use packages.ros.org with the current ROS key
+RUN rm -f /etc/apt/sources.list.d/ros1-snapshots.list \
+    && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git \
+    && curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+       -o /usr/share/keyrings/ros-archive-keyring.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros/ubuntu focal main" \
+       > /etc/apt/sources.list.d/ros1-latest.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        python3-pip xvfb libgl1-mesa-dri libsuitesparse-dev libnlopt-dev libccd-dev libeigen3-dev \
+        ros-noetic-gazebo-ros ros-noetic-gazebo-plugins ros-noetic-xacro \
+        ros-noetic-joint-state-publisher ros-noetic-robot-state-publisher \
+        ros-noetic-octomap-ros ros-noetic-octomap-msgs \
+        ros-noetic-eigen-conversions ros-noetic-tf-conversions ros-noetic-laser-geometry \
+        ros-noetic-controller-manager-msgs ros-noetic-cmake-modules \
+        ros-noetic-dynamic-reconfigure ros-noetic-rosconsole-bridge ros-noetic-roslint \
+        ros-noetic-move-base ros-noetic-teb-local-planner \
+    && rm -rf /var/lib/apt/lists/*
+
+# Versions stored by the authors inside trained_model.zip (system_info.txt), with the CPU build of PyTorch
+RUN python3 -m pip install --no-cache-dir "pip<24" "setuptools<60" wheel==0.37.1 \
+    && python3 -m pip install --no-cache-dir torch==1.9.0+cpu \
+        -f https://download.pytorch.org/whl/torch_stable.html \
+    && python3 -m pip install --no-cache-dir numpy==1.21.2 gym==0.19.0 stable-baselines3==1.4.0 \
+        "pandas<1.5" "matplotlib<3.6" squaternion==0.3.4 GitPython==3.1.27 tensorboard==2.8.0 \
+        "protobuf<3.21"
+
+# ROS dependencies: the RIVeR-Lab branches named in docs/MANUAL_INSTALLATION.md, pinned; only the
+# packages that the TurtleBot3 simulation needs
+WORKDIR /catkin_ws/src
+COPY docker/fetch_deps.sh /tmp/fetch_deps.sh
+RUN bash /tmp/fetch_deps.sh /catkin_ws/src /opt/gazebo_models
+
+# FCL from source, as in the upstream Dockerfile (map_utility.cpp uses a Convex constructor new in 0.7)
+RUN git clone -q --depth 1 -b 0.7.0 https://github.com/flexible-collision-library/fcl.git /tmp/fcl \
+    && cmake -S /tmp/fcl -B /tmp/fcl/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    && cmake --build /tmp/fcl/build -j2 --target install && ldconfig && rm -rf /tmp/fcl
+
+# The build inputs first, so that a change in the demo scripts does not compile the workspace again.
+# The debug option only shortens the assembly of map_utility.cpp, which takes over ten minutes without it.
+COPY CMakeLists.txt package.xml setup.py /catkin_ws/src/tentabot/
+COPY cmake /catkin_ws/src/tentabot/cmake
+COPY include /catkin_ws/src/tentabot/include
+COPY src /catkin_ws/src/tentabot/src
+COPY srv /catkin_ws/src/tentabot/srv
+COPY scripts /catkin_ws/src/tentabot/scripts
+COPY docker/eigen3_target.cmake /catkin_ws/src/tentabot/docker/eigen3_target.cmake
+RUN . /opt/ros/noetic/setup.sh && cd /catkin_ws \
+    && catkin_make -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-gno-variable-location-views -j2 \
+       -DCMAKE_PROJECT_tentabot_INCLUDE=/catkin_ws/src/tentabot/docker/eigen3_target.cmake
+COPY . /catkin_ws/src/tentabot
+
+RUN useradd -m -u 1000 tentabot
+ENV GAZEBO_MODEL_PATH=/opt/gazebo_models GAZEBO_MODEL_DATABASE_URI= \
+    LIBGL_ALWAYS_SOFTWARE=1 MPLBACKEND=Agg PYTHONUNBUFFERED=1 ROSCONSOLE_STDOUT_LINE_BUFFERED=1
+USER tentabot
+WORKDIR /home/tentabot
+CMD ["bash", "/catkin_ws/src/tentabot/docker/demo/run_demo.sh"]
